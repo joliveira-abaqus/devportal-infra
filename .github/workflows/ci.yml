@@ -15,8 +15,11 @@ jobs:
       - name: Checkout do código
         uses: actions/checkout@v4
 
-      - name: Validar sintaxe do docker-compose.yml
-        run: docker compose config --quiet
+      - name: Validar sintaxe do docker-compose.yml (default, dev e test)
+        run: |
+          docker compose config --quiet
+          docker compose --profile dev config --quiet
+          docker compose --profile test config --quiet
 
       - name: Instalar shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
@@ -39,8 +42,8 @@ jobs:
       - name: Tornar scripts executáveis
         run: chmod +x localstack/init-aws.sh scripts/*.sh
 
-      - name: Subir serviços
-        run: docker compose up -d
+      - name: Subir serviços (profile dev)
+        run: docker compose --profile dev up -d
 
       - name: Aguardar PostgreSQL ficar healthy
         run: |
@@ -103,8 +106,10 @@ jobs:
         run: |
           docker exec devportal-localstack awslocal sqs list-queues | grep -q devportal-requests
 
-      - name: Executar seed do banco de dados
-        run: ./scripts/seed-db.sh
+      - name: Executar seed do banco de dados (validar idempotência)
+        run: |
+          ./scripts/seed-db.sh
+          ./scripts/seed-db.sh
 
       - name: Verificar usuário de teste
         run: |
@@ -112,4 +117,4 @@ jobs:
 
       - name: Parar serviços
         if: always()
-        run: docker compose down -v
+        run: docker compose --profile dev --profile test down -v
