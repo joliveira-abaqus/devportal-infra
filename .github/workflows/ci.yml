@@ -1,15 +1,22 @@
-name: CI
+name: CI - Infra
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   validate:
     name: Validar configuração e scripts
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
 
     steps:
       - name: Checkout do código
@@ -31,9 +38,10 @@ jobs:
           shellcheck scripts/setup-dev.sh
 
   smoke-test:
-    name: Smoke test dos serviços
-    runs-on: ubuntu-latest
+    name: Smoke test dos serviços (profiles dev e test)
+    runs-on: ubuntu-24.04
     needs: validate
+    timeout-minutes: 20
 
     steps:
       - name: Checkout do código
@@ -114,6 +122,23 @@ jobs:
       - name: Verificar usuário de teste
         run: |
           docker exec devportal-postgres psql -U devportal -d devportal -c "SELECT email, name FROM users WHERE email='dev@devportal.local';" | grep -q "dev@devportal.local"
+
+      - name: Validar serviços do profile test
+        run: |
+          docker compose --profile test up -d postgres-test redis-test
+          for i in $(seq 1 30); do
+            pg_status=$(docker inspect --format='{{.State.Health.Status}}' devportal-postgres-test 2>/dev/null || echo "not_found")
+            redis_status=$(docker inspect --format='{{.State.Health.Status}}' devportal-redis-test 2>/dev/null || echo "not_found")
+            if [ "$pg_status" = "healthy" ] && [ "$redis_status" = "healthy" ]; then
+              echo "Serviços do profile test estão healthy!"
+              exit 0
+            fi
+            echo "Aguardando profile test... ($i/30) - pg=$pg_status redis=$redis_status"
+            sleep 2
+          done
+          echo "Serviços do profile test não ficaram healthy a tempo"
+          docker compose --profile test logs postgres-test redis-test
+          exit 1
 
       - name: Parar serviços
         if: always()
