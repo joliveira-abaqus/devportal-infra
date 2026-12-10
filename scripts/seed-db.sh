@@ -1,16 +1,79 @@
 #!/usr/bin/env bash
-# Script para popular o banco de dados com schema e dados de teste
+# Script idempotente para popular o banco de dados com schema e dados de teste
 # Executa via docker exec — não requer psql instalado no host
 
 set -euo pipefail
 
-CONTAINER="${POSTGRES_CONTAINER:-devportal-postgres}"
-PGUSER="${PGUSER:-devportal}"
-PGDATABASE="${PGDATABASE:-devportal}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+ENV_FILE="${ENV_FILE:-$PROJECT_DIR/.env}"
 
-echo "==> Conectando ao PostgreSQL no container ${CONTAINER}..."
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+NC='\033[0m'
 
-docker exec -i "$CONTAINER" psql -U "$PGUSER" -d "$PGDATABASE" <<'SQL'
+info()  { echo -e "${GREEN}[INFO]${NC}  $*"; }
+warn()  { echo -e "${YELLOW}[WARN]${NC}  $*"; }
+error() { echo -e "${RED}[ERROR]${NC} $*"; exit 1; }
+
+# Carrega variáveis do .env sem sobrescrever variáveis já definidas no ambiente
+load_env() {
+    local file="$1"
+    [ -f "$file" ] || return 0
+
+    while IFS='=' read -r key value; do
+        [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
+        key="${key//[[:space:]]/}"
+        value="${value%$'\r'}"
+        value="${value#\"}"
+        value="${value%\"}"
+        value="${value#\'}"
+        value="${value%\'}"
+        if [ -z "${!key+x}" ]; then
+            export "$key=$value"
+        fi
+    done < "$file"
+}
+
+load_env "$ENV_FILE"
+
+SEED_PROFILE="${SEED_PROFILE:-dev}"
+
+if [ "$SEED_PROFILE" = "test" ]; then
+    CONTAINER="${POSTGRES_CONTAINER:-devportal-postgres-test}"
+    PGUSER="${PGUSER:-${POSTGRES_TEST_USER:-devportal_test}}"
+    PGDATABASE="${PGDATABASE:-${POSTGRES_TEST_DB:-devportal_test}}"
+else
+    CONTAINER="${POSTGRES_CONTAINER:-devportal-postgres}"
+    PGUSER="${PGUSER:-${POSTGRES_USER:-devportal}}"
+    PGDATABASE="${PGDATABASE:-${POSTGRES_DB:-devportal}}"
+fi
+
+# Verifica se o container está em execução
+if ! docker inspect --format='{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q "^true$"; then
+    error "Container '${CONTAINER}' não está em execução. Suba os serviços antes de rodar o seed."
+fi
+
+# Aguarda PostgreSQL aceitar conexões
+MAX_RETRIES="${SEED_MAX_RETRIES:-15}"
+RETRY_INTERVAL="${SEED_RETRY_INTERVAL:-2}"
+retries=0
+
+while ! docker exec "$CONTAINER" pg_isready -U "$PGUSER" -d "$PGDATABASE" &>/dev/null; do
+    retries=$((retries + 1))
+    if [ "$retries" -ge "$MAX_RETRIES" ]; then
+        error "PostgreSQL no container '${CONTAINER}' não ficou pronto após $((MAX_RETRIES * RETRY_INTERVAL))s."
+    fi
+    warn "Aguardando PostgreSQL no container '${CONTAINER}'... (${retries}/${MAX_RETRIES})"
+    sleep "$RETRY_INTERVAL"
+done
+
+info "Conectando ao PostgreSQL no container ${CONTAINER} (db: ${PGDATABASE}, user: ${PGUSER})..."
+
+docker exec -i "$CONTAINER" psql -v ON_ERROR_STOP=1 -U "$PGUSER" -d "$PGDATABASE" <<'SQL'
+BEGIN;
+
 -- Tabela de usuários
 CREATE TABLE IF NOT EXISTS users (
     id            BIGSERIAL    PRIMARY KEY,
@@ -46,7 +109,7 @@ CREATE INDEX IF NOT EXISTS idx_requests_user_id ON requests(user_id);
 CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status);
 CREATE INDEX IF NOT EXISTS idx_request_events_request_id ON request_events(request_id);
 
--- Usuário de teste
+-- Usuário de teste (idempotente)
 -- Senha: DevPortal123! (bcrypt hash)
 INSERT INTO users (email, name, password_hash)
 VALUES (
@@ -56,6 +119,7 @@ VALUES (
 )
 ON CONFLICT (email) DO NOTHING;
 
+COMMIT;
 SQL
 
-echo "==> Banco de dados populado com sucesso!"
+info "Banco de dados populado com sucesso (operação idempotente)!"

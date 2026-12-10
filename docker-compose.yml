@@ -3,15 +3,15 @@ services:
     image: postgres:16-alpine
     container_name: devportal-postgres
     environment:
-      POSTGRES_USER: devportal
-      POSTGRES_PASSWORD: devportal
-      POSTGRES_DB: devportal
+      POSTGRES_USER: ${POSTGRES_USER:-devportal}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-devportal}
+      POSTGRES_DB: ${POSTGRES_DB:-devportal}
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U devportal -d devportal"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-devportal} -d $${POSTGRES_DB:-devportal}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -20,7 +20,7 @@ services:
     image: redis:7-alpine
     container_name: devportal-redis
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -31,11 +31,16 @@ services:
     image: localstack/localstack:4.0
     container_name: devportal-localstack
     environment:
-      SERVICES: s3,sqs
-      DEFAULT_REGION: us-east-1
-      LOCALSTACK_ACKNOWLEDGE_ACCOUNT_REQUIREMENT: 1
+      SERVICES: ${LOCALSTACK_SERVICES:-s3,sqs}
+      DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      S3_BUCKET: ${S3_BUCKET:-devportal-attachments}
+      SQS_QUEUE_NAME: ${SQS_QUEUE_NAME:-devportal-requests}
+      LOCALSTACK_ACKNOWLEDGE_ACCOUNT_REQUIREMENT: ${LOCALSTACK_ACKNOWLEDGE_ACCOUNT_REQUIREMENT:-1}
     ports:
-      - "4566:4566"
+      - "${LOCALSTACK_PORT:-4566}:4566"
     volumes:
       - ./localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh
     healthcheck:
@@ -43,6 +48,80 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+
+  dev-init:
+    image: postgres:16-alpine
+    container_name: devportal-dev-init
+    profiles: ["dev"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-devportal}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-devportal}
+      PGDATABASE: ${POSTGRES_DB:-devportal}
+    command:
+      - sh
+      - -c
+      - pg_isready -h postgres -U "$${PGUSER}" -d "$${PGDATABASE}" && echo "Serviços de desenvolvimento prontos e saudáveis."
+    restart: "no"
+
+  postgres-test:
+    image: postgres:16-alpine
+    container_name: devportal-postgres-test
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_TEST_USER:-devportal_test}
+      POSTGRES_PASSWORD: ${POSTGRES_TEST_PASSWORD:-devportal_test}
+      POSTGRES_DB: ${POSTGRES_TEST_DB:-devportal_test}
+    ports:
+      - "${POSTGRES_TEST_PORT:-5433}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-devportal_test} -d $${POSTGRES_DB:-devportal_test}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis-test:
+    image: redis:7-alpine
+    container_name: devportal-redis-test
+    profiles: ["test"]
+    ports:
+      - "${REDIS_TEST_PORT:-6380}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  test-init:
+    image: postgres:16-alpine
+    container_name: devportal-test-init
+    profiles: ["test"]
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      redis-test:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres-test
+      PGUSER: ${POSTGRES_TEST_USER:-devportal_test}
+      PGPASSWORD: ${POSTGRES_TEST_PASSWORD:-devportal_test}
+      PGDATABASE: ${POSTGRES_TEST_DB:-devportal_test}
+    command:
+      - sh
+      - -c
+      - pg_isready -h postgres-test -U "$${PGUSER}" -d "$${PGDATABASE}" && echo "Serviços de teste prontos e saudáveis."
+    restart: "no"
 
 volumes:
   pgdata:
